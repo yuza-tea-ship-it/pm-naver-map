@@ -19,14 +19,14 @@
  * 부모 -> 이 페이지: {type:'pm-nv-init', key} · {type:'pm-nv-type', mapType:'normal'|'hybrid'} · {type:'pm-nv-view', lat, lng, zoom} · {type:'pm-nv-cad', on}
  * 지도 종류(일반 · 위성+지명)를 바꿔도 지적편집도는 그대로 켜 둡니다.
  * 이 페이지 -> 부모: {type:'pm-nv-ready', v:2}(실림 · 비밀 없음 · v = 규약 판 — 11-11 pm-nv-type 을 아는 판) · {type:'pm-nv-loaded'} · {type:'pm-nv-auth-fail'} · {type:'pm-nv-error', msg}
- * 받는 출처: chrome-extension://(확장) · http://localhost(시험)만. 처음 init 을 보낸 창 · 출처만 계속 받고, 그 창 · 출처로만 답합니다.
+ * 받는 출처: chrome-extension://(확장) · http://localhost(시험) · https://이름.trycloudflare.com(웹사이트 임시 주소 — 12-11)만. 처음 init 을 보낸 창 · 출처만 계속 받고, 그 창 · 출처로만 답합니다.
  * 조작은 전부 끕니다(끌기 · 휠 · 두 번 누르기 — 조작은 확장 지도가 하고 이 페이지는 따라만 갑니다). 네이버 로고는 가리지 않습니다.
  */
 (function () {
   'use strict';
   var SDK = 'https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=';
   var KEY_RE = /^[A-Za-z0-9]{6,40}$/;
-  var ORIGIN_RE = /^(?:chrome-extension:\/\/[a-p]{32}|http:\/\/localhost(?::\d{1,5})?)$/;
+  var ORIGIN_RE = /^(?:chrome-extension:\/\/[a-p]{32}|http:\/\/localhost(?::\d{1,5})?|https:\/\/[a-z0-9-]+\.trycloudflare\.com)$/;
   var st = { src: null, origin: null, started: false, map: null, cad: null, cadOn: true, view: null, failed: false, mapType: 'normal' };
   function typeId(nm) { return st.mapType === 'hybrid' ? nm.MapTypeId.HYBRID : nm.MapTypeId.NORMAL; }
 
