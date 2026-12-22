@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>필지 지도 · 카카오 배경</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f2f2ef; }
+  #map { position: absolute; left: 50%; top: 50%; transform-origin: 50% 50%; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+/*
+ * pm-naver-map/kakao — 필지 지도(웹사이트)의 카카오 지도 · 지적편집도 배경 페이지 (2026-12-22)
+ *
+ * 이 페이지는 키를 담지 않습니다. 필지 지도(부모 창)가 postMessage 로 카카오 JavaScript 키를 넘기면 그때 카카오 지도 SDK 를 불러옵니다.
+ * 카카오 인증은 이 페이지 주소(플랫폼 Web 사이트 도메인 https://yuza-tea-ship-it.github.io)로 판정합니다.
+ * 부모 -> 이 페이지: {type:'pm-kk-init', key} · {type:'pm-kk-type', mapType:'normal'|'hybrid'} · {type:'pm-kk-view', lat, lng, zoom} · {type:'pm-kk-cad', on}
+ * 이 페이지 -> 부모: {type:'pm-kk-ready', v:1} · {type:'pm-kk-loaded'} · {type:'pm-kk-error', msg}
+ * 받는 출처: chrome-extension:// · http://localhost · https://이름.trycloudflare.com 만. 처음 init 을 보낸 창 · 출처만 계속 받고 그 창 · 출처로만 답합니다.
+ *
+ * 맞추기: 필지 지도는 웹 메르카토르(256px 타일 · 정수 줌)이고 카카오는 자체 좌표계(TM)라 같은 줌이 없습니다.
+ *   지도 가운데에서 동 · 북으로 조금 떨어진 두 점을 두 지도에서 화면 위치로 바꿔 보고(카카오 = 지도 투영 · 필지 지도 = 메르카토르 식),
+ *   카카오 화면을 필지 지도 화면으로 옮기는 2x2 변환(크기 · 아주 작은 회전)을 구해 CSS transform 으로 씌웁니다. 레벨은 변환 배율이 1 에 가장 가깝게 고릅니다.
+ * 조작은 전부 끕니다(끌기 · 휠 · 두 번 누르기). 카카오 로고는 가리지 않습니다.
+ */
+(function () {
+  'use strict';
+  var SDK = 'https://dapi.kakao.com/v2/maps/sdk.js?autoload=false&appkey=';
+  var KEY_RE = /^[A-Za-z0-9]{16,64}$/;
+  var ORIGIN_RE = /^(?:chrome-extension:\/\/[a-p]{32}|http:\/\/localhost(?::\d{1,5})?|https:\/\/[a-z0-9-]+\.trycloudflare\.com)$/;
+  var LOAD_MS = 15000;
+  var st = { src: null, origin: null, started: false, map: null, cadOn: false, view: null, mapType: 'normal', level: 3, w: 0, h: 0 };
+  var box = document.getElementById('map');
+
+  function send(msg) {
+    if (!st.src) return;
+    try { st.src.postMessage(msg, st.origin); } catch (e) { /* 부모가 사라짐 */ }
+  }
+  function km() { return window.kakao && window.kakao.maps; }
+  function typeId(k) { return st.mapType === 'hybrid' ? k.MapTypeId.HYBRID : k.MapTypeId.ROADMAP; }
+
+  // 필지 지도(Leaflet · EPSG:3857 · 256px 타일) 화면에서 가운데 대비 점의 위치(px)
+  function mercY(lat) { var s = Math.sin(lat * Math.PI / 180); return Math.log((1 + s) / (1 - s)) / 2; }
+  function leafletOffset(v, lat, lng) {
+    var world = 256 * Math.pow(2, v.zoom);
+    return { x: (lng - v.lng) / 360 * world, y: (mercY(v.lat) - mercY(lat)) / (2 * Math.PI) * world };
+  }
+  // 카카오 화면에서 가운데 대비 점의 위치(px)
+  function kakaoOffset(k, lat, lng) {
+    var p = st.map.getProjection(), c = p.containerPointFromCoords(st.map.getCenter()), q = p.containerPointFromCoords(new k.LatLng(lat, lng));
+    return { x: q.x - c.x, y: q.y - c.y };
+  }
+  /** 지금 레벨에서 카카오 → 필지 지도 변환(2x2)과 배율 */
+  function measure(k, v) {
+    var dLat = 0.002, dLng = 0.0025;
+    var lE = leafletOffset(v, v.lat, v.lng + dLng), lN = leafletOffset(v, v.lat + dLat, v.lng);
+    var kE = kakaoOffset(k, v.lat, v.lng + dLng), kN = kakaoOffset(k, v.lat + dLat, v.lng);
+    var det = kE.x * kN.y - kN.x * kE.y;
+    if (!isFinite(det) || Math.abs(det) < 1e-9) return null;
+    // A = L · K^-1 (열 = 동 · 북 벡터)
+    var a = (lE.x * kN.y - lN.x * kE.y) / det, c = (lN.x * kE.x - lE.x * kN.x) / det;
+    var b = (lE.y * kN.y - lN.y * kE.y) / det, d = (lN.y * kE.x - lE.y * kN.x) / det;
+    return { a: a, b: b, c: c, d: d, s: Math.sqrt(Math.abs(a * d - b * c)) };
+  }
+  function applyView() {
+    var k = km();
+    if (!st.map || !st.view || !k) return;
+    var v = st.view, W = window.innerWidth, H = window.innerHeight;
+    var center = new k.LatLng(v.lat, v.lng), m = null;
+    // 배율이 1 에 가장 가까운 레벨(1~14) — 레벨 하나에 배율이 두 배
+    for (var i = 0; i < 4; i += 1) {
+      st.map.setLevel(st.level, { animate: false });
+      st.map.setCenter(center);
+      m = measure(k, v);
+      if (!m) return;
+      var step = Math.round(Math.log(m.s) / Math.LN2);
+      var next = Math.max(1, Math.min(14, st.level + step));
+      if (next === st.level) break;
+      st.level = next;
+    }
+    // 변환 뒤에도 창을 덮도록 카카오 칸 크기를 정함(회전 여유 6%)
+    var cw = Math.ceil(W / m.s * 1.06) + 2, ch = Math.ceil(H / m.s * 1.06) + 2;
+    if (cw !== st.w || ch !== st.h) {
+      st.w = cw; st.h = ch;
+      box.style.width = cw + 'px'; box.style.height = ch + 'px';
+      box.style.marginLeft = (-cw / 2) + 'px'; box.style.marginTop = (-ch / 2) + 'px';
+      st.map.relayout();
+      st.map.setCenter(center);
+      m = measure(k, v) || m;
+    }
+    box.style.transform = 'matrix(' + [m.a, m.b, m.c, m.d, 0, 0].map(function (x) { return x.toFixed(6); }).join(',') + ')';
+  }
+  window.addEventListener('resize', applyView);
+  function cad() {
+    var k = km();
+    if (!st.map || !k) return;
+    if (st.cadOn) st.map.addOverlayMapTypeId(k.MapTypeId.USE_DISTRICT);
+    else st.map.removeOverlayMapTypeId(k.MapTypeId.USE_DISTRICT);
+  }
+  function start(key) {
+    st.started = true;
+    var done = false, timer = setTimeout(function () { if (!done) { done = true; send({ type: 'pm-kk-error', msg: 'TIMEOUT' }); } }, LOAD_MS);
+    var s = document.createElement('script');
+    s.onload = function () {
+      var k0 = km();
+      if (!k0 || typeof k0.load !== 'function') { done = true; clearTimeout(timer); send({ type: 'pm-kk-error', msg: 'SCRIPT' }); return; }
+      k0.load(function () {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        var k = km();
+        try {
+          var v = st.view || { lat: 37.5665, lng: 126.978, zoom: 15 };
+          box.style.width = window.innerWidth + 'px'; box.style.height = window.innerHeight + 'px';
+          st.map = new k.Map(box, { center: new k.LatLng(v.lat, v.lng), level: st.level, mapTypeId: typeId(k), draggable: false, scrollwheel: false, disableDoubleClickZoom: true, keyboardShortcuts: false, tileAnimation: false });
+          st.map.setZoomable(false);
+          cad();
+          applyView();
+          send({ type: 'pm-kk-loaded' });
+        } catch (e) { send({ type: 'pm-kk-error', msg: 'MAP' }); }
+      });
+    };
+    s.onerror = function () { if (!done) { done = true; clearTimeout(timer); send({ type: 'pm-kk-error', msg: 'SCRIPT' }); } };
+    s.src = SDK + encodeURIComponent(key);
+    document.head.appendChild(s);
+  }
+  window.addEventListener('message', function (ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== 'object' || typeof d.type !== 'string') return;
+    if (!ORIGIN_RE.test(String(ev.origin || ''))) return;
+    if (st.src && (ev.source !== st.src || ev.origin !== st.origin)) return;
+    if (d.type === 'pm-kk-init') {
+      if (st.started || st.src) return;
+      st.src = ev.source;
+      st.origin = ev.origin;
+      if (typeof d.key !== 'string' || !KEY_RE.test(d.key)) { send({ type: 'pm-kk-error', msg: 'KEY' }); return; }
+      start(d.key);
+      return;
+    }
+    if (!st.src) return;
+    if (d.type === 'pm-kk-view') {
+      var lat = Number(d.lat), lng = Number(d.lng), z = Number(d.zoom);
+      if (!isFinite(lat) || !isFinite(lng) || !isFinite(z)) return;
+      st.view = { lat: lat, lng: lng, zoom: z };
+      applyView();
+    } else if (d.type === 'pm-kk-type') {
+      if (d.mapType !== 'normal' && d.mapType !== 'hybrid') return;
+      st.mapType = d.mapType;
+      var k2 = km();
+      if (st.map && k2) st.map.setMapTypeId(typeId(k2));
+    } else if (d.type === 'pm-kk-cad') {
+      st.cadOn = !!d.on;
+      cad();
+    }
+  });
+  if (window.parent && window.parent !== window) {
+    try { window.parent.postMessage({ type: 'pm-kk-ready', v: 1 }, '*'); } catch (e) { /* 부모 없음 */ }
+  }
+})();
+</script>
+</body>
+</html>
