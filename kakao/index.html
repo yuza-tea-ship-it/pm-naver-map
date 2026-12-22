@@ -70,17 +70,22 @@
     if (!st.map || !st.view || !k) return;
     var v = st.view, W = window.innerWidth, H = window.innerHeight;
     var center = new k.LatLng(v.lat, v.lng), m = null;
-    // 배율이 1 에 가장 가까운 레벨(1~14) — 레벨 하나에 배율이 두 배
+    // 배율이 1 에 가장 가까운 레벨(1~14) — 레벨이 하나 오르면(넓게) 카카오 그림이 반으로 줄어 배율 s 가 두 배.
+    //   s > 1(카카오가 작음) 이면 레벨을 내리고(확대) s < 1 이면 올림. 고른 레벨에서 다시 잼.
     for (var i = 0; i < 4; i += 1) {
       st.map.setLevel(st.level, { animate: false });
       st.map.setCenter(center);
       m = measure(k, v);
       if (!m) return;
       var step = Math.round(Math.log(m.s) / Math.LN2);
-      var next = Math.max(1, Math.min(14, st.level + step));
+      var next = Math.max(1, Math.min(14, st.level - step));
       if (next === st.level) break;
       st.level = next;
     }
+    st.map.setLevel(st.level, { animate: false });
+    st.map.setCenter(center);
+    m = measure(k, v);
+    if (!m) return;
     // 변환 뒤에도 창을 덮도록 카카오 칸 크기를 정함(회전 여유 6%)
     var cw = Math.ceil(W / m.s * 1.06) + 2, ch = Math.ceil(H / m.s * 1.06) + 2;
     if (cw !== st.w || ch !== st.h) {
